@@ -50,7 +50,15 @@ Sistem klasifikasi citra ini ditujukan bagi:
 Sumber data utama dalam penelitian ini adalah dataset benchmark forensik publik `OwensLab/CommunityForensics` yang dikembangkan oleh peneliti dari *University of Michigan* (*OwensLab*) dan tersedia secara terbuka di platform Hugging Face:
 - Repositori Dataset: [https://huggingface.co/datasets/OwensLab/CommunityForensics](https://huggingface.co/datasets/OwensLab/CommunityForensics)
 - Berkas Shard yang Digunakan: `data/publicEval/HFCF_PublicEval_0.parquet` dan `data/publicEval/HFCF_PublicEval_1.parquet`.
-- Notebook Eksperimen Utama: `AI_vs_Real_CF_AnomalyForensicNet_Scratch.ipynb`.
+
+Berbeda dari pendekatan klasifikasi citra konvensional yang mengandalkan pustaka *transfer learning* umum (seperti *timm* atau *EfficientNet* pralatih), implementasi kode dan perancangan arsitektur kustom Simplified `AnomalyForensicNet` pada notebook `AI_vs_Real_CF_AnomalyForensicNet_Scratch.ipynb` dibangun dari nol (*from scratch*) dengan mengacu pada repositori dan literatur forensik citra digital berikut:
+1. *Community Forensics: Using Thousands of Generators to Train Fake Image Detectors* oleh Park et al. / OwensLab (CVPR 2025) sebagai acuan *pipeline* ekstraksi dataset Parquet dan protokol evaluasi: [https://github.com/JeongsooP/Community-Forensics](https://github.com/JeongsooP/Community-Forensics)
+2. *Rethinking the Up-Sampling Operations in CNN-based Generative Network for Generalizable Deepfake Detection* oleh Tan et al. (CVPR 2024) sebagai acuan ekstraksi residu *Neighboring Pixel Relationships* (NPR) dan pemotongan resolusi asli (*Native Resolution Crop*): [https://github.com/chuangchuangtan/NPR-DeepfakeDetection](https://github.com/chuangchuangtan/NPR-DeepfakeDetection)
+3. *Constrained Convolutional Neural Networks: A New Approach Towards General Purpose Image Manipulation Detection* oleh Bayar & Stamm (IEEE TIFS 2018) sebagai acuan lapisan konvolusi residu adaptif berjumlah nol (`ZeroMeanConv2d`).
+4. *Leveraging Frequency Analysis for Deep Fake Image Recognition* oleh Frank et al. (ICML 2020) sebagai acuan ekstraksi spektrum frekuensi *Fast Fourier Transform* 2D (`PhaseMagSpectralStem`).
+5. *CNN-generated images are surprisingly easy to spot... for now* oleh Wang et al. (CVPR 2020) sebagai acuan strategi augmentasi *anti-shortcut learning* (*Random JPEG Compression* dan *Scale Jitter*): [https://github.com/PeterWang512/CNNDetection](https://github.com/PeterWang512/CNNDetection)
+
+Kelima referensi ilmiah dan repositori tersebut diintegrasikan serta disederhanakan menjadi satu kesatuan *pipeline* pelatihan *single-task* yang ringkas di dalam notebook `AI_vs_Real_CF_AnomalyForensicNet_Scratch.ipynb` dan modul `model_custom.py`.
 
 ### 2. Deskripsi Data
 Dataset diambil dari *shard* evaluasi publik `OwensLab/CommunityForensics` menggunakan pustaka `pyarrow.parquet` dan `huggingface_hub` dengan mekanisme *local caching* (`data/cf_cache/ai` dan `data/cf_cache/real`). Untuk memastikan pelatihan bebas dari bias kelas mayoritas, diekstrak 20.000 citra seimbang sempurna (50:50) yang terdiri atas 10.000 citra *AI-Generated* (Label `0`) dan 10.000 citra *Real Image* (Label `1`).
