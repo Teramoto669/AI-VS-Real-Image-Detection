@@ -505,7 +505,7 @@ def get_model(model_path: str, arch: str):
 def run_inference(image: Image.Image, model: nn.Module, device: torch.device, arch: str = ""):
     """
     Menjalankan inferensi cerdas adaptif berdasarkan karakteristik arsitektur:
-    - Untuk model forensik (AIForensicNet V2, V3, V4, Universal): Menggunakan 5-Crop Native Resolution TTA
+    - Untuk model forensik (AIForensicNet V2, V3, V4, Universal, dan AnomalyForensicNet): Menggunakan 5-Crop Native Resolution TTA
       (Center Crop + 4 Corner Crops + Flip) murni 1:1 tanpa downsampling agar jejak frekuensi tinggi
       dan noise PRNU sensor kamera asli tidak terdistorsi interpolasi bilinear.
     - Untuk model semantik (DINOv2, ConvNeXt, EfficientNet): Menggunakan Global Resized TTA.
@@ -520,28 +520,23 @@ def run_inference(image: Image.Image, model: nn.Module, device: torch.device, ar
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
     ])
 
-    if arch in ["anomaly_forensicnet_cf", "anomaly_forensicnet_tl_cf"]:
-        crop_size = 224
-        if min(w, h) < crop_size:
-            scale = float(crop_size) / float(min(w, h))
-            proc_img = rgb_image.resize((int(round(w * scale)), int(round(h * scale))), Image.Resampling.BILINEAR)
-            pw, ph = proc_img.size
-        else:
-            proc_img = rgb_image
-            pw, ph = w, h
+    native_crop_archs = [
+        "aiforensicnet_v2",
+        "aiforensicnet_v3",
+        "aiforensicnet_v4",
+        "aiforensicnet_v4_universal",
+        "anomaly_forensicnet_cf",
+        "anomaly_forensicnet_tl_cf",
+        "anomaly_forensicnet",
+        "anomaly_forensicnet_tl",
+    ]
+    local_anomaly_archs = [
+        "aiforensicnet_v4_universal",
+        "anomaly_forensicnet",
+        "anomaly_forensicnet_tl",
+    ]
 
-        cx, cy = (pw - crop_size) // 2, (ph - crop_size) // 2
-        center_patch = proc_img.crop((cx, cy, cx + crop_size, cy + crop_size))
-        t = norm_transform(center_patch)
-        batch_tensors = torch.stack([t, torch.flip(t, dims=[2])]).to(device)
-
-        with torch.no_grad():
-            probs = torch.softmax(model(batch_tensors), dim=1).mean(dim=0)
-            confidence, predicted_idx = torch.max(probs, 0)
-
-        ai_prob = probs[0].item() * 100.0
-        real_prob = probs[1].item() * 100.0
-    elif arch in ["aiforensicnet_v2", "aiforensicnet_v3", "aiforensicnet_v4", "aiforensicnet_v4_universal"]:
+    if arch in native_crop_archs:
         crop_size = 224
         # Pastikan dimensi minimal memenuhi ukuran crop
         if min(w, h) < crop_size:
@@ -574,7 +569,7 @@ def run_inference(image: Image.Image, model: nn.Module, device: torch.device, ar
             outputs = model(batch_tensors)
             probs = torch.softmax(outputs, dim=1)
             patch_probs = probs.view(len(patches), 2, 2).mean(dim=1) # (5, 2)
-            if arch == "aiforensicnet_v4_universal":
+            if arch in local_anomaly_archs:
                 # Kombinasi Mean + Top-2 Patch untuk menangkap manipulasi lokal (Splicing/Copy-Move/Inpainting)
                 top2_ai = torch.topk(patch_probs[:, 0], k=2).values.mean()
                 ai_score = 0.5 * patch_probs[:, 0].mean() + 0.5 * top2_ai
@@ -642,7 +637,16 @@ with st.sidebar:
     )
     eval_mode_label = (
         "Multi-Crop Native TTA"
-        if active_cfg.get("arch", "") in ["aiforensicnet_v2", "aiforensicnet_v3", "aiforensicnet_v4", "aiforensicnet_v4_universal"]
+        if active_cfg.get("arch", "") in [
+            "aiforensicnet_v2",
+            "aiforensicnet_v3",
+            "aiforensicnet_v4",
+            "aiforensicnet_v4_universal",
+            "anomaly_forensicnet_cf",
+            "anomaly_forensicnet_tl_cf",
+            "anomaly_forensicnet",
+            "anomaly_forensicnet_tl",
+        ]
         else "Global Resized TTA"
     )
 
