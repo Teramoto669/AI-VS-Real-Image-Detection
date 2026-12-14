@@ -1,18 +1,20 @@
 import warnings
 warnings.filterwarnings('ignore', message='.*Palette images with Transparency.*')
-warnings.filterwarnings('ignore', message='.*xFormers is not available.*')
 import io
 import os
+import numpy as np
 import torch
 import torch.nn as nn
-from torchvision import models, transforms
-from PIL import Image
+import torch.nn.functional as F
+from torchvision import transforms
+from PIL import Image, ImageOps
 import streamlit as st
-import streamlit.components.v1 as components
+
+from model_custom import AnomalyForensicNet
 
 # Konfigurasi Halaman
 st.set_page_config(
-    page_title="AI vs Real Image Detector",
+    page_title="AI vs Real Image Detector — AI Forensics",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -120,7 +122,7 @@ st.markdown("""
         border: 1px solid rgba(16, 185, 129, 0.3);
     }
 
-    .verdict-modified {
+    .verdict-uncertain {
         background: rgba(245, 158, 11, 0.09);
         border: 1px solid rgba(245, 158, 11, 0.38);
     }
@@ -150,9 +152,9 @@ st.markdown("""
         color: #34D399;
     }
 
-    .label-modified {
+    .label-uncertain {
         color: #FBBF24;
-        font-size: 1.15rem;
+        font-size: 1.2rem;
     }
 
     /* Stat Box */
@@ -297,310 +299,177 @@ st.markdown("""
 
 MAX_FILE_SIZE_MB = 10.0
 MAX_FILE_SIZE_BYTES = int(MAX_FILE_SIZE_MB * 1024 * 1024)
+CROP_SIZE = 224
 
-# Pipeline Transformasi
-transform_pipeline = transforms.Compose([
-    transforms.Resize((224, 224)),
+MODEL_CONFIG = {
+    "paths": [
+        "best_anomaly_forensicnet_cf.pth",
+        "backup/best_anomaly_forensicnet_cf.pth",
+    ],
+    "name": "AI Forensics",
+    "arch_name": "Mix-Kernel Forensic CNN (From Scratch)",
+    "dataset": "OwensLab/CommunityForensics (CVPR 2025)",
+    "desc": (
+        "Arsitektur AI Forensics (From Scratch) khusus CommunityForensics: "
+        "Filter Bank 15-ch (Lap3, Lap5, DoG, Sobel, NPR) + Zero-Mean Conv + "
+        "Phase/Mag 2D-FFT + 4-Stage Mix-Kernel (3x3 + 7x7) + Top-K Anomaly Pooling."
+    ),
+}
+
+NORM_TRANSFORM = transforms.Compose([
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
 ])
 
-MODELS_CONFIG = {
-    "DINOv2-Small (Meta AI)": {
-        "paths": ["best_dinov2_vits14_ai_vs_real.pth", "backup/best_dinov2_vits14_ai_vs_real.pth"],
-        "arch": "dinov2_vits14",
-        "name": "DINOv2-Small",
-        "arch_name": "Vision Transformer (ViT)",
-        "params": "22.1 Juta (Meta AI)",
-        "desc": "Self-supervised ViT Meta AI dengan deteksi patch-level yang sangat akurat.",
-    },
-    "ConvNeXt-Tiny (Meta AI)": {
-        "paths": ["best_convnext_tiny_ai_vs_real.pth", "backup/best_convnext_tiny_ai_vs_real.pth"],
-        "arch": "convnext_tiny",
-        "name": "ConvNeXt-Tiny",
-        "arch_name": "Modern ConvNet",
-        "params": "28 Juta (Meta AI)",
-        "desc": "Arsitektur ConvNet modern Meta AI yang sangat peka terhadap artefak mikro AI.",
-    },
-    "EfficientNetV2-S (Google)": {
-        "paths": ["best_efficientnet_v2_s_ai_vs_real.pth", "backup/best_efficientnet_v2_s_ai_vs_real.pth"],
-        "arch": "efficientnet_v2_s",
-        "name": "EfficientNetV2-S",
-        "arch_name": "Fused-MBConv",
-        "params": "21.5 Juta (Google)",
-        "desc": "Arsitektur Google dengan Fused-MBConv yang cepat dan sangat efisien.",
-    },
-    "AIForensicNet (Custom Net)": {
-        "paths": ["best_aiforensicnet_ai_vs_real.pth", "backup/best_aiforensicnet_ai_vs_real.pth"],
-        "arch": "aiforensicnet",
-        "name": "AIForensicNet",
-        "arch_name": "Dual-Stream Forensic CNN",
-        "params": "2.85 Juta (From Scratch)",
-        "desc": "Arsitektur kustom dual-stream (Laplacian High-Pass + Spatial RGB) dengan Squeeze-and-Excitation attention.",
-    },
-    "AIForensicNet V2 (Optimized)": {
-        "paths": ["best_aiforensicnet_v2_ai_vs_real.pth", "backup/best_aiforensicnet_v2_ai_vs_real.pth"],
-        "arch": "aiforensicnet_v2",
-        "name": "AIForensicNet V2",
-        "arch_name": "Multi-Filter Dual-Attention CNN",
-        "params": "3.52 Juta (From Scratch)",
-        "desc": "Arsitektur kustom teroptimasi: Multi-Filter SRM + Bayar Constrained Conv + Dual Attention + Concat Pooling.",
-    },
-    "AIForensicNet V3 (Multi-Scale)": {
-        "paths": ["best_aiforensicnet_v3_ai_vs_real.pth", "backup/best_aiforensicnet_v3_ai_vs_real.pth"],
-        "arch": "aiforensicnet_v3",
-        "name": "AIForensicNet V3",
-        "arch_name": "Multi-Scale Static Bank + Mean-Std Pooling",
-        "params": "3.07 Juta (From Scratch)",
-        "desc": "Arsitektur kustom generasi ke-3: Multi-Scale Static Filter Bank (12-ch) + Dual-Stream + Mean-Std Pooling.",
-    },
-    "AIForensicNet V4 (CommunityForensics)": {
-        "paths": ["best_aiforensicnet_v4_cf.pth", "backup/best_aiforensicnet_v4_cf.pth"],
-        "arch": "aiforensicnet_v4",
-        "name": "AIForensicNet V4 (CF)",
-        "arch_name": "Tri-Stream (NPR + 2D-FFT + RGB)",
-        "params": "2.93 Juta (OwensLab/CommunityForensics)",
-        "desc": "Arsitektur kustom generasi ke-4 dilatih pada dataset SOTA CommunityForensics (CVPR 2025) dengan Multi-Crop Native Resolution.",
-    },
-    "AIForensicNet V4 (Thunderbeast)": {
-        "paths": ["best_aiforensicnet_v4_ai_vs_real.pth", "backup/best_aiforensicnet_v4_ai_vs_real.pth"],
-        "arch": "aiforensicnet_v4",
-        "name": "AIForensicNet V4 (TB)",
-        "arch_name": "Tri-Stream (NPR + 2D-FFT + RGB)",
-        "params": "2.93 Juta (Thunderbeast Dataset)",
-        "desc": "Arsitektur kustom generasi ke-4 dilatih pada dataset Thunderbeast dengan Multi-Crop Native Resolution.",
-    },
-    "AIForensicNet V4 Universal": {
-        "paths": ["best_aiforensicnet_v4_universal.pth", "backup/best_aiforensicnet_v4_universal.pth"],
-        "arch": "aiforensicnet_v4_universal",
-        "name": "AIForensicNet V4 Universal",
-        "arch_name": "Tri-Stream Universal (AI + DEFACTO)",
-        "params": "2.93 Juta (From Scratch)",
-        "desc": "Arsitektur V4 Universal untuk deteksi AI Generatif (CommunityForensics) & Manipulasi Spasial (DEFACTO Copy-Move, Splicing, Inpainting).",
-    },
-    "AI Forensics": {
-        "paths": ["best_anomaly_forensicnet_cf.pth", "backup/best_anomaly_forensicnet_cf.pth"],
-        "arch": "anomaly_forensicnet_cf",
-        "name": "AI Forensics",
-        "arch_name": "Mix-Kernel Forensic CNN (From Scratch)",
-        "params": "2.38 Juta (OwensLab/CommunityForensics)",
-        "desc": "Arsitektur AI Forensics (From Scratch) khusus CommunityForensics: Filter Bank 15-ch + Zero-Mean Conv + Phase/Mag 2D-FFT + Mix-Kernel 3x3/7x7 + Top-K Pooling.",
-    },
-    "AnomalyForensicNet TL (CommunityForensics)": {
-        "paths": ["best_anomaly_forensicnet_tl_cf.pth", "backup/best_anomaly_forensicnet_tl_cf.pth"],
-        "arch": "anomaly_forensicnet_tl_cf",
-        "name": "AnomalyForensicNet TL (CF)",
-        "arch_name": "Simplified Hybrid AnomalyForensicNet + ConvNeXt-Tiny",
-        "params": "28.8 Juta (OwensLab/CommunityForensics)",
-        "desc": "Versi Transfer Learning yang disederhanakan khusus CommunityForensics: ConvNeXt-Tiny + Zero-Mean Conv + Phase/Mag 2D-FFT + Top-K Pooling.",
-    },
-    "AnomalyForensicNet (CF + Inpainting)": {
-        "paths": ["best_anomaly_forensicnet_cf_inpainting.pth", "backup/best_anomaly_forensicnet_cf_inpainting.pth"],
-        "arch": "anomaly_forensicnet",
-        "name": "AnomalyForensicNet (Inpainting)",
-        "arch_name": "Mix-Kernel Anomaly-Aware (From Scratch)",
-        "params": "2.47 Juta (CF + DEFACTO Inpainting)",
-        "desc": "Arsitektur kustom from-scratch khusus inpainting: Zero-Mean Conv + Phase/Mag FFT + Mix-Kernel 3x3/7x7 + Inconsistency Attn + Top-K Pooling.",
-    },
-    "AnomalyForensicNet TL (CF + Inpainting)": {
-        "paths": ["best_anomaly_forensicnet_tl_cf_inpainting.pth", "backup/best_anomaly_forensicnet_tl_cf_inpainting.pth"],
-        "arch": "anomaly_forensicnet_tl",
-        "name": "AnomalyForensicNet TL (Inpainting)",
-        "arch_name": "Hybrid AnomalyForensicNet + ConvNeXt-Tiny",
-        "params": "28.9 Juta (CF + DEFACTO Inpainting)",
-        "desc": "Versi Transfer Learning dari AnomalyForensicNet: memadukan ConvNeXt-Tiny Pretrained dengan Zero-Mean Conv, Phase/Mag FFT, Inconsistency Attn & Top-K Pooling.",
-    },
-}
 
-# Deteksi model yang tersedia di penyimpanan lokal
-AVAILABLE_MODELS = {}
-for label, cfg in MODELS_CONFIG.items():
-    for p in cfg["paths"]:
+def resolve_checkpoint_path() -> str | None:
+    for p in MODEL_CONFIG["paths"]:
         if os.path.exists(p):
-            AVAILABLE_MODELS[label] = {**cfg, "active_path": p}
-            break
+            return p
+    return None
 
 
 @st.cache_resource(show_spinner=False)
-def get_model(model_path: str, arch: str):
-    """Memuat model secara dinamis (DINOv2-Small, ConvNeXt-Tiny, EfficientNetV2-S, atau AIForensicNet V1-V4 & Universal)."""
-    if not os.path.exists(model_path):
-        return None, None
+def load_anomaly_forensicnet(model_path: str):
+    """Memuat model Simplified AnomalyForensicNet dengan validasi state_dict ketat."""
+    if not model_path or not os.path.exists(model_path):
+        return None, None, 0
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    raw_ckpt = torch.load(model_path, map_location=device, weights_only=False)
-    state_dict = raw_ckpt["model_state_dict"] if isinstance(raw_ckpt, dict) and "model_state_dict" in raw_ckpt else raw_ckpt
+    try:
+        raw_ckpt = torch.load(model_path, map_location=device, weights_only=True)
+    except Exception:
+        raw_ckpt = torch.load(model_path, map_location=device, weights_only=False)
 
-    if arch == "dinov2_vits14":
-        class DINOv2AppClassifier(nn.Module):
-            def __init__(self):
-                super().__init__()
-                with warnings.catch_warnings():
-                    warnings.filterwarnings("ignore", message=".*xFormers is not available.*")
-                    warnings.filterwarnings("ignore", category=UserWarning)
-                    hub_dir = os.path.expanduser("~/.cache/torch/hub/facebookresearch_dinov2_main")
-                    if os.path.exists(hub_dir):
-                        self.backbone = torch.hub.load(hub_dir, "dinov2_vits14", source="local")
-                    else:
-                        self.backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14")
+    state_dict = (
+        raw_ckpt["model_state_dict"]
+        if isinstance(raw_ckpt, dict) and "model_state_dict" in raw_ckpt
+        else raw_ckpt
+    )
 
-                self.classifier = nn.Sequential(
-                    nn.Dropout(p=0.2),
-                    nn.Linear(self.backbone.embed_dim, 2)
-                )
-
-            def forward(self, x):
-                return self.classifier(self.backbone(x))
-
-        model = DINOv2AppClassifier()
-    elif arch == "convnext_tiny":
-        model = models.convnext_tiny(weights=None)
-        in_features = model.classifier[2].in_features
-        model.classifier[2] = nn.Sequential(
-            nn.Dropout(p=0.2),
-            nn.Linear(in_features, 2)
-        )
-    elif arch == "efficientnet_v2_s":
-        model = models.efficientnet_v2_s(weights=None)
-        in_features = model.classifier[1].in_features
-        model.classifier[1] = nn.Sequential(
-            nn.Dropout(p=0.2, inplace=True),
-            nn.Linear(in_features, 2)
-        )
-    elif arch == "aiforensicnet":
-        from model_custom import AIForensicNet
-        model = AIForensicNet(num_classes=2)
-    elif arch == "aiforensicnet_v2":
-        from model_custom import AIForensicNetV2
-        model = AIForensicNetV2(num_classes=2)
-    elif arch == "aiforensicnet_v3":
-        from model_custom import AIForensicNetV3
-        model = AIForensicNetV3(num_classes=2)
-    elif arch in ("aiforensicnet_v4", "aiforensicnet_v4_universal"):
-        from model_custom import AIForensicNetV4
-        model = AIForensicNetV4(num_classes=2)
-    elif arch in ("anomaly_forensicnet", "anomaly_forensicnet_cf"):
-        from model_custom import AnomalyForensicNet
-        has_inconsistency = any(k.startswith("inconsistency_attn.") for k in state_dict.keys())
-        model = AnomalyForensicNet(num_classes=2, use_inconsistency_attn=has_inconsistency)
-    elif arch in ("anomaly_forensicnet_tl", "anomaly_forensicnet_tl_cf"):
-        from model_custom import AnomalyForensicNetTL
-        has_inconsistency = any(k.startswith("inconsistency_attn.") for k in state_dict.keys())
-        model = AnomalyForensicNetTL(num_classes=2, pretrained=False, use_inconsistency_attn=has_inconsistency)
-    else:
-        model = models.efficientnet_b0(weights=None)
-        in_features = model.classifier[1].in_features
-        model.classifier[1] = nn.Sequential(
-            nn.Dropout(p=0.2, inplace=True),
-            nn.Linear(in_features, 2)
-        )
-
-    model.load_state_dict(state_dict, strict=False)
+    has_inconsistency = any(k.startswith("inconsistency_attn.") for k in state_dict.keys())
+    model = AnomalyForensicNet(num_classes=2, use_inconsistency_attn=has_inconsistency)
+    model.load_state_dict(state_dict, strict=True)
     model = model.to(device)
     model.eval()
 
-    return model, device
+    total_params = sum(p.numel() for p in model.parameters())
+    return model, device, total_params
 
 
-def run_inference(image: Image.Image, model: nn.Module, device: torch.device, arch: str = ""):
+def prepare_native_image(image: Image.Image) -> Image.Image:
+    """Normalisasi orientasi EXIF, mode RGB, dan pastikan dimensi minimal >= 224 px."""
+    img = ImageOps.exif_transpose(image)
+    if img.mode == "P" and "transparency" in img.info:
+        img = img.convert("RGBA")
+    rgb_img = img.convert("RGB")
+
+    w, h = rgb_img.size
+    if min(w, h) < CROP_SIZE:
+        scale = float(CROP_SIZE) / float(min(w, h))
+        rgb_img = rgb_img.resize(
+            (int(round(w * scale)), int(round(h * scale))),
+            Image.Resampling.BILINEAR,
+        )
+    return rgb_img
+
+
+def create_full_saliency_overlay(
+    image: Image.Image,
+    model: AnomalyForensicNet,
+    device: torch.device,
+    max_side: int = 512,
+) -> Image.Image:
+    """Membuat Anomaly Saliency Overlay pada GAMBAR UTUH (tanpa crop) dari feature map Stage 4."""
+    orig_w, orig_h = image.size
+    scale = min(1.0, float(max_side) / float(max(orig_w, orig_h)))
+    # Pastikan dimensi kelipatan 16 (total stride 4-stage = 16) dan minimal 224
+    feat_w = max(CROP_SIZE, int(round((orig_w * scale) / 16.0)) * 16)
+    feat_h = max(CROP_SIZE, int(round((orig_h * scale) / 16.0)) * 16)
+
+    resized = image.resize((feat_w, feat_h), Image.Resampling.BILINEAR)
+    x = NORM_TRANSFORM(resized).unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        _, _, _, _, s4 = model.forward_features(x)
+        cam = s4[0].abs().mean(dim=0, keepdim=True).unsqueeze(0)
+        cam_up = F.interpolate(cam, size=(orig_h, orig_w), mode="bilinear", align_corners=False)[0, 0]
+        cam_np = cam_up.detach().cpu().numpy()
+
+    cam_np = (cam_np - cam_np.min()) / (cam_np.max() - cam_np.min() + 1e-6)
+
+    # Jet-like RGB colormap tanpa ketergantungan matplotlib
+    r = np.clip(1.5 - np.abs(4.0 * cam_np - 3.0), 0.0, 1.0)
+    g = np.clip(1.5 - np.abs(4.0 * cam_np - 2.0), 0.0, 1.0)
+    b = np.clip(1.5 - np.abs(4.0 * cam_np - 1.0), 0.0, 1.0)
+    heat = np.stack([r, g, b], axis=-1)
+
+    base = np.asarray(image, dtype=np.float32) / 255.0
+    blended = np.clip(0.58 * base + 0.42 * heat, 0.0, 1.0)
+    return Image.fromarray((blended * 255.0).astype(np.uint8))
+
+
+def run_inference(
+    image: Image.Image,
+    model: AnomalyForensicNet,
+    device: torch.device,
+    tta_mode: str = "5-Crop Native TTA",
+    return_saliency: bool = False,
+):
     """
-    Menjalankan inferensi cerdas adaptif berdasarkan karakteristik arsitektur:
-    - Untuk model forensik (AIForensicNet V2, V3, V4, Universal, dan AnomalyForensicNet): Menggunakan 5-Crop Native Resolution TTA
-      (Center Crop + 4 Corner Crops + Flip) murni 1:1 tanpa downsampling agar jejak frekuensi tinggi
-      dan noise PRNU sensor kamera asli tidak terdistorsi interpolasi bilinear.
-    - Untuk model semantik (DINOv2, ConvNeXt, EfficientNet): Menggunakan Global Resized TTA.
+    Inferensi AnomalyForensicNet pada resolusi asli (1:1 tanpa downsampling):
+    - Center-Crop Native TTA: identik dengan protokol evaluasi notebook (Center + Horizontal Flip).
+    - 5-Crop Native TTA: Center (bobot 40%) + 4 sudut (masing-masing 15%) beserta Horizontal Flip.
     """
-    if image.mode == 'P' and 'transparency' in image.info:
-        image = image.convert('RGBA')
-    rgb_image = image.convert("RGB")
-    w, h = rgb_image.size
+    proc_img = prepare_native_image(image)
+    pw, ph = proc_img.size
+    cx, cy = (pw - CROP_SIZE) // 2, (ph - CROP_SIZE) // 2
+    center_patch = proc_img.crop((cx, cy, cx + CROP_SIZE, cy + CROP_SIZE))
 
-    norm_transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-    ])
-
-    native_crop_archs = [
-        "aiforensicnet_v2",
-        "aiforensicnet_v3",
-        "aiforensicnet_v4",
-        "aiforensicnet_v4_universal",
-        "anomaly_forensicnet_cf",
-        "anomaly_forensicnet_tl_cf",
-        "anomaly_forensicnet",
-        "anomaly_forensicnet_tl",
-    ]
-    local_anomaly_archs = [
-        "aiforensicnet_v4_universal",
-        "anomaly_forensicnet",
-        "anomaly_forensicnet_tl",
-    ]
-
-    if arch in native_crop_archs:
-        crop_size = 224
-        # Pastikan dimensi minimal memenuhi ukuran crop
-        if min(w, h) < crop_size:
-            scale = float(crop_size) / float(min(w, h))
-            proc_img = rgb_image.resize((int(round(w * scale)), int(round(h * scale))), Image.Resampling.BILINEAR)
-            pw, ph = proc_img.size
-        else:
-            proc_img = rgb_image
-            pw, ph = w, h
-
-        # 5 Patch resolusi native 1:1 menjaga jejak noise PRNU sensor kamera
-        cx, cy = (pw - crop_size) // 2, (ph - crop_size) // 2
-        patches = [
-            proc_img.crop((cx, cy, cx + crop_size, cy + crop_size)), # Center
-            proc_img.crop((0, 0, crop_size, crop_size)),             # Top-Left
-            proc_img.crop((pw - crop_size, 0, pw, crop_size)),       # Top-Right
-            proc_img.crop((0, ph - crop_size, crop_size, ph)),       # Bottom-Left
-            proc_img.crop((pw - crop_size, ph - crop_size, pw, ph)), # Bottom-Right
-        ]
-
-        tensor_list = []
-        for p in patches:
-            t = norm_transform(p)
-            tensor_list.append(t)
-            tensor_list.append(torch.flip(t, dims=[2])) # horizontal flip TTA
-
-        batch_tensors = torch.stack(tensor_list).to(device)
-
-        with torch.no_grad():
-            outputs = model(batch_tensors)
-            probs = torch.softmax(outputs, dim=1)
-            patch_probs = probs.view(len(patches), 2, 2).mean(dim=1) # (5, 2)
-            if arch in local_anomaly_archs:
-                # Kombinasi Mean + Top-2 Patch untuk menangkap manipulasi lokal (Splicing/Copy-Move/Inpainting)
-                top2_ai = torch.topk(patch_probs[:, 0], k=2).values.mean()
-                ai_score = 0.5 * patch_probs[:, 0].mean() + 0.5 * top2_ai
-                mean_probs = torch.stack([ai_score, 1.0 - ai_score])
-            else:
-                mean_probs = patch_probs.mean(dim=0)
-            confidence, predicted_idx = torch.max(mean_probs, 0)
-
-        ai_prob = mean_probs[0].item() * 100.0
-        real_prob = mean_probs[1].item() * 100.0
+    if tta_mode == "Center-Crop Native TTA":
+        patches = [center_patch]
+        weights = torch.tensor([1.0], device=device)
     else:
-        tensor_img = transform_pipeline(rgb_image).unsqueeze(0).to(device)
-        tensor_img_flipped = torch.flip(tensor_img, dims=[3])
+        patches = [
+            center_patch,                                                      # Center
+            proc_img.crop((0, 0, CROP_SIZE, CROP_SIZE)),                       # Top-Left
+            proc_img.crop((pw - CROP_SIZE, 0, pw, CROP_SIZE)),                 # Top-Right
+            proc_img.crop((0, ph - CROP_SIZE, CROP_SIZE, ph)),                 # Bottom-Left
+            proc_img.crop((pw - CROP_SIZE, ph - CROP_SIZE, pw, ph)),           # Bottom-Right
+        ]
+        # Bobot lebih tinggi pada Center agar latar polos/bokeh di sudut tidak mendominasi
+        weights = torch.tensor([0.40, 0.15, 0.15, 0.15, 0.15], device=device)
 
-        with torch.no_grad():
-            outputs_orig = model(tensor_img)
-            outputs_flip = model(tensor_img_flipped)
-            probs_orig = torch.softmax(outputs_orig, dim=1)[0]
-            probs_flip = torch.softmax(outputs_flip, dim=1)[0]
-            probs = (probs_orig + probs_flip) / 2.0
-            confidence, predicted_idx = torch.max(probs, 0)
+    tensor_list = []
+    for p in patches:
+        t = NORM_TRANSFORM(p)
+        tensor_list.append(t)
+        tensor_list.append(torch.flip(t, dims=[2]))  # Horizontal Flip TTA
 
-        ai_prob = probs[0].item() * 100.0
-        real_prob = probs[1].item() * 100.0
+    batch_tensors = torch.stack(tensor_list).to(device)
 
-    return predicted_idx.item(), confidence.item() * 100.0, ai_prob, real_prob
+    saliency_img = None
+    with torch.no_grad():
+        logits = model(batch_tensors)
+        probs = torch.softmax(logits, dim=1)
+        patch_probs = probs.view(len(patches), 2, 2).mean(dim=1)  # (N_patches, 2)
+        mean_probs = (patch_probs * weights.unsqueeze(1)).sum(dim=0)
+        confidence, predicted_idx = torch.max(mean_probs, 0)
+
+    if return_saliency:
+        saliency_img = create_full_saliency_overlay(proc_img, model, device)
+
+    ai_prob = float(mean_probs[0].item() * 100.0)
+    real_prob = float(mean_probs[1].item() * 100.0)
+    return int(predicted_idx.item()), float(confidence.item() * 100.0), ai_prob, real_prob, saliency_img
 
 
 # ==========================================
 # SIDEBAR
 # ==========================================
+active_ckpt_path = resolve_checkpoint_path()
+model, device, total_params = load_anomaly_forensicnet(active_ckpt_path) if active_ckpt_path else (None, None, 0)
+
 with st.sidebar:
     st.markdown("""
     <div style="font-size: 1.15rem; font-weight: 700; color: #F8FAFC; margin-bottom: 0.25rem;">
@@ -611,59 +480,42 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    if len(AVAILABLE_MODELS) > 1:
-        selected_model_label = st.selectbox(
-            "Pilih Model Deteksi",
-            options=list(AVAILABLE_MODELS.keys()),
-            index=0,
-            help="Pilih model yang ingin digunakan untuk deteksi citra."
-        )
-        active_cfg = AVAILABLE_MODELS[selected_model_label]
-        model, device = get_model(active_cfg["active_path"], active_cfg["arch"])
-    elif len(AVAILABLE_MODELS) == 1:
-        selected_model_label = list(AVAILABLE_MODELS.keys())[0]
-        active_cfg = AVAILABLE_MODELS[selected_model_label]
-        model, device = get_model(active_cfg["active_path"], active_cfg["arch"])
-    else:
-        # Default fallback jika belum ada checkpoint
-        active_cfg = list(MODELS_CONFIG.values())[0]
-        model, device = None, None
+    tta_mode = st.radio(
+        "Mode Evaluasi TTA",
+        options=["5-Crop Native TTA", "Center-Crop Native TTA"],
+        index=0,
+        help="Center-Crop identik dengan evaluasi notebook; 5-Crop memindai tengah (40%) dan 4 sudut (60%).",
+    )
+
+    show_saliency = st.toggle(
+        "Tampilkan Anomaly Saliency Map",
+        value=False,
+        help="Menampilkan peta fokus aktivasi Stage-4 pada gambar utuh (tanpa crop) untuk interpretabilitas forensik.",
+    )
 
     device_label = "CUDA" if (device and device.type == "cuda") else "CPU"
+    params_label = f"{total_params / 1e6:.2f} Juta (From Scratch)" if total_params > 0 else "2.38 Juta (From Scratch)"
     status_html = (
         '<span class="spec-val-badge"><span class="status-dot"></span>Siap</span>'
-        if model else
+        if model is not None else
         '<span class="spec-val-badge-wait"><span class="status-dot-wait"></span>Menunggu</span>'
-    )
-    eval_mode_label = (
-        "Multi-Crop Native TTA"
-        if active_cfg.get("arch", "") in [
-            "aiforensicnet_v2",
-            "aiforensicnet_v3",
-            "aiforensicnet_v4",
-            "aiforensicnet_v4_universal",
-            "anomaly_forensicnet_cf",
-            "anomaly_forensicnet_tl_cf",
-            "anomaly_forensicnet",
-            "anomaly_forensicnet_tl",
-        ]
-        else "Global Resized TTA"
     )
 
     st.markdown(f"""
     <div class="sidebar-spec-card">
         <div class="spec-row"><span class="spec-key">Status</span><span class="spec-val">{status_html}</span></div>
-        <div class="spec-row"><span class="spec-key">Model</span><span class="spec-val">{active_cfg['name']}</span></div>
-        <div class="spec-row"><span class="spec-key">Arsitektur</span><span class="spec-val">{active_cfg['arch_name']}</span></div>
-        <div class="spec-row"><span class="spec-key">Parameter</span><span class="spec-val">{active_cfg['params']}</span></div>
+        <div class="spec-row"><span class="spec-key">Model</span><span class="spec-val">{MODEL_CONFIG['name']}</span></div>
+        <div class="spec-row"><span class="spec-key">Arsitektur</span><span class="spec-val">{MODEL_CONFIG['arch_name']}</span></div>
+        <div class="spec-row"><span class="spec-key">Parameter</span><span class="spec-val">{params_label}</span></div>
+        <div class="spec-row"><span class="spec-key">Dataset</span><span class="spec-val">{MODEL_CONFIG['dataset']}</span></div>
         <div class="spec-row"><span class="spec-key">Perangkat</span><span class="spec-val">{device_label}</span></div>
-        <div class="spec-row"><span class="spec-key">Mode Evaluasi</span><span class="spec-val">{eval_mode_label}</span></div>
-        <div class="spec-row"><span class="spec-key">Input Res</span><span class="spec-val">224 × 224 px</span></div>
+        <div class="spec-row"><span class="spec-key">Mode TTA</span><span class="spec-val">{tta_mode}</span></div>
+        <div class="spec-row"><span class="spec-key">Input Res</span><span class="spec-val">224 × 224 px (Native)</span></div>
         <div class="spec-row"><span class="spec-key">Batas File</span><span class="spec-val">Maks. {int(MAX_FILE_SIZE_MB)} MB</span></div>
     </div>
     <div class="spec-desc-box">
         <div class="spec-desc-label">Keterangan Model</div>
-        {active_cfg['desc']}
+        {MODEL_CONFIG['desc']}
     </div>
     """, unsafe_allow_html=True)
 
@@ -674,7 +526,7 @@ with st.sidebar:
 st.markdown("""
 <div class="app-header">
     <h1 class="app-title">AI vs Real Image Detector</h1>
-    <div class="app-desc">Klasifikasi citra untuk membedakan gambar sintetis (AI-Generated) dan foto asli (Real Image).</div>
+    <div class="app-desc">Deteksi forensik citra sintetis (AI-Generated) vs foto asli (Real Image) menggunakan <strong>AI Forensics</strong>.</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -690,8 +542,7 @@ with col_upload:
     )
 
 with col_paste:
-    # Menggunakan components.html untuk menyisipkan HTML/JS paste & drop button
-    components.html("""
+    st.iframe("""
     <!DOCTYPE html>
     <html>
     <head>
@@ -741,8 +592,8 @@ with col_paste:
     <body>
       <button class="paste-btn" id="pasteActionBtn" title="Paste dari clipboard (atau tekan Ctrl + V)">
         <svg viewBox="0 0 24 24">
-          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1 2-2h2"></path>
           <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
+          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
           <path d="M9 12h6"></path>
           <path d="M9 16h6"></path>
         </svg>
@@ -849,7 +700,7 @@ with col_paste:
     </html>
     """, height=82)
 
-# Evaluasi Sumber Citra (Upload vs Clipboard)
+# Evaluasi Sumber Citra
 active_image = None
 active_meta = {}
 
@@ -858,11 +709,15 @@ if uploaded_file is not None:
     file_mb = file_bytes / (1024 * 1024)
 
     if file_bytes > MAX_FILE_SIZE_BYTES:
-        st.error(f"Ukuran file melebihi batas {int(MAX_FILE_SIZE_MB)} MB (terdeteksi: {file_mb:.2f} MB). Silakan unggah gambar yang lebih kecil.")
+        st.error(
+            f"Ukuran file melebihi batas {int(MAX_FILE_SIZE_MB)} MB "
+            f"(terdeteksi: {file_mb:.2f} MB). Silakan unggah gambar yang lebih kecil."
+        )
     else:
         try:
-            active_image = Image.open(io.BytesIO(uploaded_file.read()))
-            img_format = active_image.format or uploaded_file.name.split('.')[-1].upper()
+            raw_img = Image.open(io.BytesIO(uploaded_file.getvalue()))
+            img_format = raw_img.format or uploaded_file.name.split(".")[-1].upper()
+            active_image = ImageOps.exif_transpose(raw_img)
             active_meta = {
                 "format": img_format,
                 "size_mb": file_mb,
@@ -875,10 +730,7 @@ if active_image is not None:
     col_img, col_pred = st.columns([1, 1], gap="medium")
 
     with col_img:
-        try:
-            st.image(active_image, width="stretch")
-        except TypeError:
-            st.image(active_image, use_container_width=True)
+        st.image(active_image, width="stretch")
         st.markdown(f"""
         <div class="image-meta-bar">
             <span>{active_image.width} × {active_image.height} px</span>
@@ -889,15 +741,18 @@ if active_image is not None:
 
     with col_pred:
         if model is None:
-            st.error(f"File bobot model '{active_cfg['name']}' belum ditemukan. Silakan jalankan proses training di notebook terlebih dahulu.")
-        else:
-            pred_class, confidence, ai_prob, real_prob = run_inference(
-                active_image, model, device, arch=active_cfg.get("arch", "")
+            st.error(
+                "File bobot model `best_anomaly_forensicnet_cf.pth` belum ditemukan. "
+                "Letakkan file checkpoint di direktori proyek terlebih dahulu."
             )
-
-            is_univ = active_cfg.get("arch") == "aiforensicnet_v4_universal"
-            fake_title = "AI-Generated / Manipulated Image" if is_univ else "AI-Generated Image"
-            fake_short = "AI / Manipulasi" if is_univ else "AI"
+        else:
+            pred_class, confidence, ai_prob, real_prob, saliency_img = run_inference(
+                active_image,
+                model,
+                device,
+                tta_mode=tta_mode,
+                return_saliency=show_saliency,
+            )
 
             # Logika threshold berdasarkan Confidence:
             # - AI > 70%             : AI-Generated
@@ -906,25 +761,25 @@ if active_image is not None:
             if ai_prob > 70.0:
                 verdict_class = "verdict-ai"
                 label_color = "label-ai"
-                verdict_title = fake_title
-                sub_status = f"Confidence AI > 70% ({fake_short}: {ai_prob:.1f}%)"
-                badge_status = "AI / Manipulated" if is_univ else "AI-Generated"
+                verdict_title = "AI-Generated Image"
+                sub_status = f"Confidence AI > 70% (AI: {ai_prob:.1f}%)"
+                badge_status = "AI-Generated"
             elif real_prob > 57.0:
                 verdict_class = "verdict-real"
                 label_color = "label-real"
                 verdict_title = "Real Image"
-                sub_status = f"Confidence Real > 57% (Real: {real_prob:.1f}% • {fake_short}: {ai_prob:.1f}%)"
+                sub_status = f"Confidence Real > 57% (Real: {real_prob:.1f}% • AI: {ai_prob:.1f}%)"
                 badge_status = "Real Image"
             else:
-                verdict_class = "verdict-modified"
-                label_color = "label-modified"
+                verdict_class = "verdict-uncertain"
+                label_color = "label-uncertain"
                 verdict_title = "Sebagian Diedit AI"
-                sub_status = f"Confidence AI 43%–70% ({fake_short}: {ai_prob:.1f}% vs Real: {real_prob:.1f}%)"
+                sub_status = f"Confidence AI 43%–70% (AI: {ai_prob:.1f}% vs Real: {real_prob:.1f}%)"
                 badge_status = "Sebagian Diedit AI"
 
             st.markdown(f"""
             <div class="verdict-card {verdict_class}">
-                <div class="verdict-tag">Hasil Klasifikasi ({active_cfg['name']}) • {sub_status}</div>
+                <div class="verdict-tag">Hasil Klasifikasi ({MODEL_CONFIG['name']}) • {sub_status}</div>
                 <div class="verdict-label {label_color}">{verdict_title}</div>
             </div>
             """, unsafe_allow_html=True)
@@ -944,10 +799,30 @@ if active_image is not None:
 
             st.caption("Distribusi Probabilitas")
 
-            st.write(f"{'AI / Manipulated' if is_univ else 'AI-Generated'}: **{ai_prob:.1f}%**")
-            st.progress(ai_prob / 100.0)
+            st.write(f"AI-Generated: **{ai_prob:.1f}%**")
+            st.progress(min(max(ai_prob / 100.0, 0.0), 1.0))
 
             st.write(f"Real Image: **{real_prob:.1f}%**")
-            st.progress(real_prob / 100.0)
+            st.progress(min(max(real_prob / 100.0, 0.0), 1.0))
+
+            if saliency_img is not None:
+                st.divider()
+                st.caption("Anomaly Saliency Overlay (Stage-4 Forensic Focus — Full Image)")
+                st.image(saliency_img, width="stretch")
+                st.markdown("""
+                <div style="margin-top: 0.4rem; padding: 0.6rem 0.75rem; background: #121826; border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; font-size: 0.78rem; color: #94A3B8; line-height: 1.45;">
+                    <div style="height: 8px; border-radius: 4px; background: linear-gradient(90deg, #0000B3 0%, #00BFFF 28%, #22C55E 52%, #FACC15 76%, #EF4444 100%); margin-bottom: 0.35rem;"></div>
+                    <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #CBD5E1; margin-bottom: 0.45rem;">
+                        <span>Biru (Rendah)</span>
+                        <span>Hijau (Sedang)</span>
+                        <span>Kuning–Merah (Fokus Utama)</span>
+                    </div>
+                    <div>
+                        <strong style="color: #E2E8F0;">Cara membaca:</strong>
+                        Area <strong style="color: #FB7185;">kuning hingga merah</strong> menunjukkan bagian gambar dengan aktivasi fitur forensik Stage-4 tertinggi (area yang paling memengaruhi keputusan model, seperti tekstur, tepi, atau jejak residu/artefak).
+                        Area <strong style="color: #60A5FA;">biru</strong> menunjukkan wilayah dengan pengaruh rendah (latar polos/seragam).
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
 else:
     st.caption("Unggah gambar via drag and drop, file explorer, atau paste langsung dari clipboard.")
