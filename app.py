@@ -378,13 +378,13 @@ MODELS_CONFIG = {
         "params": "2.93 Juta (From Scratch)",
         "desc": "Arsitektur V4 Universal untuk deteksi AI Generatif (CommunityForensics) & Manipulasi Spasial (DEFACTO Copy-Move, Splicing, Inpainting).",
     },
-    "AnomalyForensicNet (CommunityForensics)": {
+    "AI Forensics": {
         "paths": ["best_anomaly_forensicnet_cf.pth", "backup/best_anomaly_forensicnet_cf.pth"],
         "arch": "anomaly_forensicnet_cf",
-        "name": "AnomalyForensicNet (CF)",
-        "arch_name": "Simplified Mix-Kernel Forensic (From Scratch)",
-        "params": "2.41 Juta (OwensLab/CommunityForensics)",
-        "desc": "Arsitektur AnomalyForensicNet yang disederhanakan khusus CommunityForensics: Zero-Mean Conv + Phase/Mag 2D-FFT + Mix-Kernel 3x3/7x7 + Top-K Pooling.",
+        "name": "AI Forensics",
+        "arch_name": "Mix-Kernel Forensic CNN (From Scratch)",
+        "params": "2.38 Juta (OwensLab/CommunityForensics)",
+        "desc": "Arsitektur AI Forensics (From Scratch) khusus CommunityForensics: Filter Bank 15-ch + Zero-Mean Conv + Phase/Mag 2D-FFT + Mix-Kernel 3x3/7x7 + Top-K Pooling.",
     },
     "AnomalyForensicNet TL (CommunityForensics)": {
         "paths": ["best_anomaly_forensicnet_tl_cf.pth", "backup/best_anomaly_forensicnet_tl_cf.pth"],
