@@ -304,8 +304,8 @@ CROP_SIZE = 224
 
 MODEL_CONFIG = {
     "paths": [
-        "best_anomaly_forensicnet_cf2.pth",
-        "backup/best_anomaly_forensicnet_cf2.pth",
+        "best_anomaly_forensicnet_cf_2.pth",
+        "backup/best_anomaly_forensicnet_cf_2.pth",
     ],
     "name": "AI Forensics",
     "arch_name": "Mix-Kernel Forensic CNN (From Scratch)",
