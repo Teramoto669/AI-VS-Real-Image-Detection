@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torchvision import transforms
 from PIL import Image, ImageOps
 import streamlit as st
+import streamlit.components.v1 as components
 
 from model_custom import AnomalyForensicNet
 
@@ -488,7 +489,7 @@ with st.sidebar:
     )
 
     show_saliency = st.toggle(
-        "Tampilkan Anomaly Saliency Map",
+        "Anomaly Saliency Map",
         value=False,
         help="Menampilkan peta fokus aktivasi Stage-4 pada gambar utuh (tanpa crop) untuk interpretabilitas forensik.",
     )
@@ -542,7 +543,7 @@ with col_upload:
     )
 
 with col_paste:
-    st.iframe("""
+    components.html("""
     <!DOCTYPE html>
     <html>
     <head>
@@ -727,6 +728,16 @@ if uploaded_file is not None:
 
 # Tampilkan Hasil Jika Citra Tersedia
 if active_image is not None:
+    saliency_img = None
+    if model is not None:
+        pred_class, confidence, ai_prob, real_prob, saliency_img = run_inference(
+            active_image,
+            model,
+            device,
+            tta_mode=tta_mode,
+            return_saliency=show_saliency,
+        )
+
     col_img, col_pred = st.columns([1, 1], gap="medium")
 
     with col_img:
@@ -746,14 +757,6 @@ if active_image is not None:
                 "Letakkan file checkpoint di direktori proyek terlebih dahulu."
             )
         else:
-            pred_class, confidence, ai_prob, real_prob, saliency_img = run_inference(
-                active_image,
-                model,
-                device,
-                tta_mode=tta_mode,
-                return_saliency=show_saliency,
-            )
-
             # Logika threshold berdasarkan Confidence:
             # - AI > 70%             : AI-Generated
             # - Real > 57% (AI < 43%): Real Image
@@ -805,24 +808,28 @@ if active_image is not None:
             st.write(f"Real Image: **{real_prob:.1f}%**")
             st.progress(min(max(real_prob / 100.0, 0.0), 1.0))
 
-            if saliency_img is not None:
-                st.divider()
-                st.caption("Anomaly Saliency Overlay (Stage-4 Forensic Focus — Full Image)")
-                st.image(saliency_img, width="stretch")
-                st.markdown("""
-                <div style="margin-top: 0.4rem; padding: 0.6rem 0.75rem; background: #121826; border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; font-size: 0.78rem; color: #94A3B8; line-height: 1.45;">
-                    <div style="height: 8px; border-radius: 4px; background: linear-gradient(90deg, #0000B3 0%, #00BFFF 28%, #22C55E 52%, #FACC15 76%, #EF4444 100%); margin-bottom: 0.35rem;"></div>
-                    <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #CBD5E1; margin-bottom: 0.45rem;">
-                        <span>Biru (Rendah)</span>
-                        <span>Hijau (Sedang)</span>
-                        <span>Kuning–Merah (Fokus Utama)</span>
-                    </div>
-                    <div>
-                        <strong style="color: #E2E8F0;">Cara membaca:</strong>
-                        Area <strong style="color: #FB7185;">kuning hingga merah</strong> menunjukkan bagian gambar dengan aktivasi fitur forensik Stage-4 tertinggi (area yang paling memengaruhi keputusan model, seperti tekstur, tepi, atau jejak residu/artefak).
-                        Area <strong style="color: #60A5FA;">biru</strong> menunjukkan wilayah dengan pengaruh rendah (latar polos/seragam).
-                    </div>
+    if saliency_img is not None:
+        st.divider()
+        col_sal_img, col_sal_desc = st.columns([1, 1], gap="medium")
+        with col_sal_img:
+            st.caption("Anomaly Saliency Overlay (Stage-4 Forensic Focus — Full Image)")
+            st.image(saliency_img, width="stretch")
+        with col_sal_desc:
+            st.caption("Panduan Membaca Saliency Map")
+            st.markdown("""
+            <div style="padding: 0.85rem 1rem; background: #121826; border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; font-size: 0.84rem; color: #94A3B8; line-height: 1.55;">
+                <div style="height: 10px; border-radius: 5px; background: linear-gradient(90deg, #0000B3 0%, #00BFFF 28%, #22C55E 52%, #FACC15 76%, #EF4444 100%); margin-bottom: 0.45rem;"></div>
+                <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #CBD5E1; margin-bottom: 0.75rem;">
+                    <span>Biru (Rendah)</span>
+                    <span>Hijau (Sedang)</span>
+                    <span>Kuning–Merah (Fokus Utama)</span>
                 </div>
-                """, unsafe_allow_html=True)
+                <div>
+                    <strong style="color: #E2E8F0;">Cara membaca:</strong>
+                    Area <strong style="color: #FB7185;">kuning hingga merah</strong> menunjukkan bagian gambar dengan aktivasi fitur forensik Stage-4 tertinggi (area yang paling memengaruhi keputusan model, seperti tekstur, tepi, atau jejak residu/artefak).
+                    Area <strong style="color: #60A5FA;">biru</strong> menunjukkan wilayah dengan pengaruh rendah (latar polos/seragam).
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
 else:
     st.caption("Unggah gambar via drag and drop, file explorer, atau paste langsung dari clipboard.")
